@@ -1,0 +1,7 @@
+From https://github.com/yashikagothwal664-crypto/Customer-Churn-Prediction
+ * branch            main       -> FETCH_HEAD
+   cc92bd8..aa513a1  main       -> origin/main
+Rebasing (1/1)Successfully rebased and updated refs/heads/main.
+To https://github.com/yashikagothwal664-crypto/Customer-Churn-Prediction.git
+   aa513a1..149ecc9  main -> main
+DONE 
