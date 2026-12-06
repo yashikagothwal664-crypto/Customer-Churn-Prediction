@@ -43,6 +43,116 @@ import streamlit as st
 warnings.filterwarnings("ignore")
 
 # ---------------------------------------------------------------------------
+# 0b.  Auto-train if model files are missing (runs on Streamlit Cloud startup)
+# ---------------------------------------------------------------------------
+
+def _auto_train():
+    """
+    Train all four model pipelines if their .joblib files are not present.
+
+    This runs automatically when the app starts on Streamlit Cloud where
+    there is no shell to run 'py src/train.py' manually.  It uses the
+    exact same logic as src/train.py so the saved pipelines are identical.
+
+    On local runs where models/ already has .joblib files this function
+    returns immediately without doing any work.
+    """
+    from sklearn.preprocessing   import StandardScaler, OneHotEncoder, LabelEncoder
+    from sklearn.impute           import SimpleImputer
+    from sklearn.compose          import ColumnTransformer
+    from sklearn.pipeline         import Pipeline
+    from sklearn.base             import clone
+    from sklearn.linear_model     import LogisticRegression
+    from sklearn.tree             import DecisionTreeClassifier
+    from sklearn.ensemble         import RandomForestClassifier
+    from sklearn.svm              import SVC
+    from sklearn.model_selection  import train_test_split
+
+    _ROOT   = pathlib.Path(__file__).parent.parent
+    _RAW    = _ROOT / "data" / "raw" / "Telco-Customer-Churn.txt"
+    _MDIR   = _ROOT / "models"
+    _MDIR.mkdir(exist_ok=True)
+
+    needed = ["logistic_regression.joblib", "decision_tree.joblib",
+              "random_forest.joblib", "svm.joblib"]
+
+    if all((_MDIR / f).exists() for f in needed):
+        return   # already trained — nothing to do
+
+    if not _RAW.exists():
+        return   # can't train without data — handled gracefully elsewhere
+
+    placeholder = st.empty()
+    placeholder.info("⏳ First-time setup: training models on the dataset "
+                     "(this takes ~3 minutes and only happens once)…")
+
+    # --- Data preparation (mirrors src/train.prepare_data) ---
+    df = pd.read_csv(_RAW)
+    df["TotalCharges"] = pd.to_numeric(df["TotalCharges"], errors="coerce")
+    df = df.dropna(subset=["TotalCharges"])
+    df = df.drop(columns=["customerID"])
+    le = LabelEncoder()
+    df["Churn"] = le.fit_transform(df["Churn"])
+    X = df.drop(columns=["Churn"])
+    y = df["Churn"]
+
+    X_train, X_test, y_train, y_test = train_test_split(
+        X, y, test_size=0.20, random_state=42, stratify=y)
+
+    # --- Preprocessor ---
+    num_cols = X_train.select_dtypes(include=["int64", "float64"]).columns.tolist()
+    cat_cols = X_train.select_dtypes(include=["object", "str"]).columns.tolist()
+    num_pipe = Pipeline([("imp", SimpleImputer(strategy="median")),
+                         ("sc",  StandardScaler())])
+    cat_pipe = Pipeline([("imp", SimpleImputer(strategy="most_frequent")),
+                         ("enc", OneHotEncoder(handle_unknown="ignore",
+                                               sparse_output=False))])
+    preprocessor = ColumnTransformer([("num", num_pipe, num_cols),
+                                      ("cat", cat_pipe, cat_cols)])
+
+    # --- Four pipelines ---
+    pipelines = {
+        "logistic_regression": Pipeline([
+            ("preprocessor", clone(preprocessor)),
+            ("classifier", LogisticRegression(max_iter=1000, random_state=42,
+                                              class_weight="balanced")),
+        ]),
+        "decision_tree": Pipeline([
+            ("preprocessor", clone(preprocessor)),
+            ("classifier", DecisionTreeClassifier(max_depth=5, random_state=42,
+                                                  class_weight="balanced")),
+        ]),
+        "random_forest": Pipeline([
+            ("preprocessor", clone(preprocessor)),
+            ("classifier", RandomForestClassifier(n_estimators=100, random_state=42,
+                                                  class_weight="balanced", n_jobs=-1)),
+        ]),
+        "svm": Pipeline([
+            ("preprocessor", clone(preprocessor)),
+            ("classifier", SVC(kernel="rbf", probability=True, random_state=42,
+                               class_weight="balanced")),
+        ]),
+    }
+
+    # --- Train and save ---
+    for key, pipeline in pipelines.items():
+        placeholder.info(f"⏳ Training {key.replace('_', ' ').title()}…")
+        pipeline.fit(X_train, y_train)
+        joblib.dump(pipeline, _MDIR / f"{key}.joblib")
+
+    with open(_MDIR / "best_model.txt", "w") as f:
+        f.write("Logistic Regression")
+
+    placeholder.success("✅ Models trained and ready!")
+    import time; time.sleep(2)
+    placeholder.empty()
+
+
+# Run at import time — exits immediately if models already exist
+_auto_train()
+
+
+# ---------------------------------------------------------------------------
 # 1.  Page configuration  (must be the FIRST Streamlit call)
 # ---------------------------------------------------------------------------
 st.set_page_config(
