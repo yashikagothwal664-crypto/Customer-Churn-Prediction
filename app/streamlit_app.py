@@ -5,162 +5,154 @@ Professional Streamlit web application for the Customer Churn Prediction project
 
 Pages
 -----
-  🏠 Home               — project overview and how-to-use guide
-  📊 Customer Analytics  — charts from the actual raw dataset
-  🔮 Predict Churn       — customer input form → live model prediction
+  Home               -- project overview and how-to-use guide
+  Customer Analytics  -- charts from the actual raw dataset
+  Predict Churn       -- customer input form -> live model prediction
 
-How to run (from the project root):
+Run from the project root:
     streamlit run app/streamlit_app.py
-
-Requirements
-------------
-  • py src/train.py must have been run first to produce models/*.joblib
-  • The raw dataset must be at data/raw/Telco-Customer-Churn.txt
-
-⚠️  Analytics on the Customer Analytics page are computed live from the
-    actual raw CSV.  No numbers are hard-coded or invented.
-⚠️  Predictions are produced by pipeline.predict() on the submitted form
-    data.  No results are fabricated.
 """
 
 # ---------------------------------------------------------------------------
 # 0.  Imports
 # ---------------------------------------------------------------------------
 import os
-import sys
+import time
 import warnings
 import pathlib
 
 import joblib
 import numpy as np
 import pandas as pd
-import matplotlib.pyplot as plt
 import matplotlib
-matplotlib.use("Agg")           # non-interactive backend — Streamlit renders figures
+matplotlib.use('Agg')           # non-interactive backend -- Streamlit renders figures
+import matplotlib.pyplot as plt
 import seaborn as sns
 import streamlit as st
 
-warnings.filterwarnings("ignore")
+warnings.filterwarnings('ignore')
 
 # ---------------------------------------------------------------------------
-# 0b.  Auto-train if model files are missing (runs on Streamlit Cloud startup)
+# 1.  Page configuration  (MUST be the very first Streamlit call)
+# ---------------------------------------------------------------------------
+st.set_page_config(
+    page_title='Customer Churn Predictor',
+    page_icon='📡',
+    layout='wide',
+    initial_sidebar_state='expanded',
+)
+
+# ---------------------------------------------------------------------------
+# 1b.  Auto-train  (cached -- runs at most ONCE per server process)
 # ---------------------------------------------------------------------------
 
-def _auto_train():
+@st.cache_resource(show_spinner=False)
+def _ensure_models_trained():
     """
-    Train all four model pipelines if their .joblib files are not present.
+    Train all four model pipelines when their .joblib files are missing.
 
-    This runs automatically when the app starts on Streamlit Cloud where
-    there is no shell to run 'py src/train.py' manually.  It uses the
-    exact same logic as src/train.py so the saved pipelines are identical.
+    @st.cache_resource guarantees this function body executes at most ONCE
+    per Streamlit server process regardless of how many times the script
+    reruns due to widget interactions.  On every subsequent rerun the
+    cached True is returned instantly -- no retraining.
 
-    On local runs where models/ already has .joblib files this function
-    returns immediately without doing any work.
+    Returns True when models are ready (already existed or just trained).
     """
     from sklearn.preprocessing   import StandardScaler, OneHotEncoder, LabelEncoder
     from sklearn.impute           import SimpleImputer
     from sklearn.compose          import ColumnTransformer
     from sklearn.pipeline         import Pipeline
-    from sklearn.base             import clone
+    from sklearn.base             import clone          # sklearn.base, not sklearn.utils
+    from sklearn.calibration      import CalibratedClassifierCV
     from sklearn.linear_model     import LogisticRegression
     from sklearn.tree             import DecisionTreeClassifier
     from sklearn.ensemble         import RandomForestClassifier
     from sklearn.svm              import SVC
     from sklearn.model_selection  import train_test_split
 
-    _ROOT   = pathlib.Path(__file__).parent.parent
-    _RAW    = _ROOT / "data" / "raw" / "Telco-Customer-Churn.txt"
-    _MDIR   = _ROOT / "models"
+    # Absolute paths derived from this file -- works from any cwd
+    _ROOT = pathlib.Path(__file__).resolve().parent.parent
+    _RAW  = _ROOT / 'data' / 'raw' / 'Telco-Customer-Churn.txt'
+    _MDIR = _ROOT / 'models'
     _MDIR.mkdir(exist_ok=True)
 
-    needed = ["logistic_regression.joblib", "decision_tree.joblib",
-              "random_forest.joblib", "svm.joblib"]
+    needed = ['logistic_regression.joblib', 'decision_tree.joblib',
+              'random_forest.joblib', 'svm.joblib']
 
     if all((_MDIR / f).exists() for f in needed):
-        return   # already trained — nothing to do
+        return True        # already trained -- nothing to do
 
     if not _RAW.exists():
-        return   # can't train without data — handled gracefully elsewhere
+        return False       # dataset missing -- handled gracefully elsewhere
 
-    placeholder = st.empty()
-    placeholder.info("⏳ First-time setup: training models on the dataset "
-                     "(this takes ~3 minutes and only happens once)…")
+    banner = st.empty()
+    banner.info('⏳ First-time setup: training models on the dataset. '
+                'This takes about 3 minutes and only happens once...')
 
-    # --- Data preparation (mirrors src/train.prepare_data) ---
+    # Data preparation (mirrors src/train.prepare_data)
     df = pd.read_csv(_RAW)
-    df["TotalCharges"] = pd.to_numeric(df["TotalCharges"], errors="coerce")
-    df = df.dropna(subset=["TotalCharges"])
-    df = df.drop(columns=["customerID"])
-    le = LabelEncoder()
-    df["Churn"] = le.fit_transform(df["Churn"])
-    X = df.drop(columns=["Churn"])
-    y = df["Churn"]
+    df['TotalCharges'] = pd.to_numeric(df['TotalCharges'], errors='coerce')
+    df = df.dropna(subset=['TotalCharges'])   # no inplace -- avoids pandas 2.x warning
+    df = df.drop(columns=['customerID'])
+    from sklearn.preprocessing import LabelEncoder as _LE
+    le = _LE()
+    df['Churn'] = le.fit_transform(df['Churn'])
+    X = df.drop(columns=['Churn'])
+    y = df['Churn']
 
-    X_train, X_test, y_train, y_test = train_test_split(
+    X_train, _, y_train, _ = train_test_split(
         X, y, test_size=0.20, random_state=42, stratify=y)
 
-    # --- Preprocessor ---
-    num_cols = X_train.select_dtypes(include=["int64", "float64"]).columns.tolist()
-    cat_cols = X_train.select_dtypes(include=["object", "str"]).columns.tolist()
-    num_pipe = Pipeline([("imp", SimpleImputer(strategy="median")),
-                         ("sc",  StandardScaler())])
-    cat_pipe = Pipeline([("imp", SimpleImputer(strategy="most_frequent")),
-                         ("enc", OneHotEncoder(handle_unknown="ignore",
-                                               sparse_output=False))])
-    preprocessor = ColumnTransformer([("num", num_pipe, num_cols),
-                                      ("cat", cat_pipe, cat_cols)])
+    # Column detection: 'object' only -- 'str' is not a valid pandas dtype alias
+    num_cols = X_train.select_dtypes(include=['int64', 'float64']).columns.tolist()
+    cat_cols = X_train.select_dtypes(include=['object']).columns.tolist()
 
-    # --- Four pipelines ---
-    pipelines = {
-        "logistic_regression": Pipeline([
-            ("preprocessor", clone(preprocessor)),
-            ("classifier", LogisticRegression(max_iter=1000, random_state=42,
-                                              class_weight="balanced")),
-        ]),
-        "decision_tree": Pipeline([
-            ("preprocessor", clone(preprocessor)),
-            ("classifier", DecisionTreeClassifier(max_depth=5, random_state=42,
-                                                  class_weight="balanced")),
-        ]),
-        "random_forest": Pipeline([
-            ("preprocessor", clone(preprocessor)),
-            ("classifier", RandomForestClassifier(n_estimators=100, random_state=42,
-                                                  class_weight="balanced", n_jobs=-1)),
-        ]),
-        "svm": Pipeline([
-            ("preprocessor", clone(preprocessor)),
-            ("classifier", SVC(kernel="rbf", probability=True, random_state=42,
-                               class_weight="balanced")),
-        ]),
+    num_pipe = Pipeline([
+        ('imp', SimpleImputer(strategy='median')),
+        ('sc',  StandardScaler()),
+    ])
+    cat_pipe = Pipeline([
+        ('imp', SimpleImputer(strategy='most_frequent')),
+        ('enc', OneHotEncoder(handle_unknown='ignore', sparse_output=False)),
+    ])
+    preprocessor = ColumnTransformer([
+        ('num', num_pipe, num_cols),
+        ('cat', cat_pipe, cat_cols),
+    ])
+
+    # SVC(probability=True) is deprecated in scikit-learn 1.9+ -- use Calibrated wrapper
+    svc_base      = SVC(kernel='rbf', random_state=42, class_weight='balanced')
+    svc_calibrated = CalibratedClassifierCV(svc_base, ensemble=False)
+
+    model_defs = {
+        'logistic_regression': LogisticRegression(
+            max_iter=1000, random_state=42, class_weight='balanced'),
+        'decision_tree': DecisionTreeClassifier(
+            max_depth=5, random_state=42, class_weight='balanced'),
+        'random_forest': RandomForestClassifier(
+            n_estimators=100, random_state=42,
+            class_weight='balanced', n_jobs=-1),
+        'svm': svc_calibrated,
     }
 
-    # --- Train and save ---
-    for key, pipeline in pipelines.items():
-        placeholder.info(f"⏳ Training {key.replace('_', ' ').title()}…")
-        pipeline.fit(X_train, y_train)
-        joblib.dump(pipeline, _MDIR / f"{key}.joblib")
+    for key, clf in model_defs.items():
+        banner.info(f'⏳ Training {key.replace("_", " ").title()}...')
+        pipe = Pipeline([
+            ('preprocessor', clone(preprocessor)),
+            ('classifier',   clf),
+        ])
+        pipe.fit(X_train, y_train)
+        joblib.dump(pipe, _MDIR / f'{key}.joblib')
 
-    with open(_MDIR / "best_model.txt", "w") as f:
-        f.write("Logistic Regression")
-
-    placeholder.success("✅ Models trained and ready!")
-    import time; time.sleep(2)
-    placeholder.empty()
-
-
-# Run at import time — exits immediately if models already exist
-_auto_train()
+    (_MDIR / 'best_model.txt').write_text('Logistic Regression')
+    banner.success('✅ Models trained and ready!')
+    time.sleep(2)
+    banner.empty()
+    return True
 
 
-# ---------------------------------------------------------------------------
-# 1.  Page configuration  (must be the FIRST Streamlit call)
-# ---------------------------------------------------------------------------
-st.set_page_config(
-    page_title="Customer Churn Predictor",
-    page_icon="📡",
-    layout="wide",
-    initial_sidebar_state="expanded",
-)
+# Trigger once per server process -- cache_resource prevents re-execution on reruns
+_ensure_models_trained()
 
 # ---------------------------------------------------------------------------
 # 2.  Paths — resolve relative to the project root, not the app/ folder
@@ -230,7 +222,7 @@ st.markdown("""
 # ---------------------------------------------------------------------------
 
 @st.cache_data(show_spinner="Loading dataset …")
-def load_raw_data() -> pd.DataFrame | None:
+def load_raw_data():  # returns Optional[pd.DataFrame]
     """
     Load the raw CSV and apply the same cleaning used in train.py.
 
@@ -252,7 +244,7 @@ def load_raw_data() -> pd.DataFrame | None:
 
     # Fix TotalCharges — same step as train.prepare_data()
     df["TotalCharges"] = pd.to_numeric(df["TotalCharges"], errors="coerce")
-    df.dropna(subset=["TotalCharges"], inplace=True)
+    df = df.dropna(subset=["TotalCharges"])
     # Keep customerID for display purposes; drop only for prediction
     return df
 
