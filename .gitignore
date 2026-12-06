@@ -15,17 +15,15 @@ env/
 # Jupyter Notebook checkpoints
 .ipynb_checkpoints/
 
-# Trained model files (can be large; regenerate by running the pipeline)
-models/*.pkl
-models/*.joblib
+# Trained model files — committed so Streamlit Cloud can load them
+# models/*.joblib   ← intentionally NOT ignored
 
-# Raw and processed data (often large or sensitive)
-data/raw/*
+# Processed splits — not needed at runtime (app uses raw data + pipeline)
 data/processed/*
-
-# Keep the placeholder files so Git tracks empty folders
-!data/raw/.gitkeep
 !data/processed/.gitkeep
+
+# Raw data — committed so the Analytics page works on Streamlit Cloud
+# data/raw/*   ← intentionally NOT ignored
 
 # OS-generated files
 .DS_Store

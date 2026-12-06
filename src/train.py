@@ -341,7 +341,7 @@ def build_model_pipelines(preprocessor: ColumnTransformer) -> dict:
     -------
     dict  —  { 'Model Name': Pipeline, ... }
     """
-    from sklearn.utils import clone
+    from sklearn.base import clone
     # clone() creates a fresh, unfitted copy of the preprocessor for each
     # pipeline so they are all completely independent.
 
@@ -485,7 +485,7 @@ def train_and_evaluate(
         # This trains and validates 5 times on different portions of the
         # training set, giving a more robust accuracy estimate.
         # We use a fresh clone so the final fitted pipeline above is preserved.
-        from sklearn.utils import clone as _clone
+        from sklearn.base import clone as _clone
         cv_scores = cross_val_score(
             _clone(pipeline),           # fresh copy — do not alter the fitted one
             X_train, y_train,
