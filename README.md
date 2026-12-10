@@ -107,3 +107,8 @@ streamlit run app/app.py
 
 Built by a beginner Python & ML learner.  
 Feel free to fork, explore, and build on top of it!
+## 🚀 Live Demo
+
+You can access the deployed Customer Churn Prediction application here:
+
+👉 [Click Here to View Live Project](https://customer-churn-yashika19.streamlit.app/)
